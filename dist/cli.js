@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// unalbum, MIT licence. Contains the JPEG decoder of jpeg-js: Copyright 2011 notmasteryet (Apache License 2.0), Copyright (c) 2014 Eugene Ware (BSD 3-Clause). Full texts: THIRD_PARTY.md
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;

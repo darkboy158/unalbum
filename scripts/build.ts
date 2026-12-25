@@ -25,6 +25,6 @@ console.log(`index.html ${(page.length / 1024).toFixed(0)} KB`);
 
 if (existsSync(at('src/cli/cli.ts'))) {
   mkdirSync(at('dist'), { recursive: true });
-  await build({ entryPoints: [at('src/cli/cli.ts')], outfile: at('dist/cli.js'), bundle: true, platform: 'node', format: 'esm', target: 'node20', legalComments: 'inline', charset: 'utf8', banner: { js: '#!/usr/bin/env node' } });
+  await build({ entryPoints: [at('src/cli/cli.ts')], outfile: at('dist/cli.js'), bundle: true, platform: 'node', format: 'esm', target: 'node20', legalComments: 'inline', charset: 'utf8', banner: { js: '#!/usr/bin/env node\n// unalbum, MIT licence. Contains the JPEG decoder of jpeg-js: Copyright 2011 notmasteryet (Apache License 2.0), Copyright (c) 2014 Eugene Ware (BSD 3-Clause). Full texts: THIRD_PARTY.md' } });
   console.log(`dist/cli.js ${(readFileSync(at('dist/cli.js')).length / 1024).toFixed(0)} KB`);
 }
