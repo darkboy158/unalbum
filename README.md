@@ -106,7 +106,7 @@ These need Node 22.18 or later, because Node runs the TypeScript files directly.
 
 Classic image processing, no AI model. It learns the colour of the empty background from the rim of the scan, takes everything unlike it as a print, fits four straight lines to the sides, and looks for thin gaps between neighbours. Then it goes back to the full-size scan to place each side more exactly than one pixel. All of this runs in a worker, so the page stays usable.
 
-The source is in `src/`. `npm run build` makes `index.html` and `dist/cli.js`, which are also in the repository so that nothing has to be built. The facts behind the file formats are in [docs/SOURCES.md](docs/SOURCES.md).
+The source is in `src/`. `npm run bundle` makes `index.html` and `dist/cli.js`, which are also in the repository so that nothing has to be built. The facts behind the file formats are in [docs/SOURCES.md](docs/SOURCES.md).
 
 ## Similar tools
 
