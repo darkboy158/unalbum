@@ -7,7 +7,9 @@
 //    A side counts as supported where such a step is really there. This is what tells a print from a window inside a photo.
 // 4. Look further out for faint sides: a white border on a white lid, a bright sky that melts into the background.
 // 5. Keep the best rectangles that do not overlap. If one of them is really an album page, look again inside it.
-// 6. Measure the sides once more on the full-size scan.
+// 6. Look at what is left: area that is not ground and that no print covers. Prints that touch are separated there at the narrow place
+//    between them. What still cannot be explained is reported, so that no picture gets lost without a word.
+// 7. Measure the sides once more on the full-size scan.
 import { area, dist, hull, inside, iou, isConvex, meet, overlap, smallestRectAngle, turnedRect, upright } from './geometry.ts';
 import type { Pixels, Pt, Quad } from './types.ts';
 
@@ -29,6 +31,12 @@ export interface Found {
   /** 0..1, how clearly the four sides are visible. */
   score: number;
   doubts: Doubt[];
+}
+
+export interface Detection {
+  found: Found[];
+  /** Rough frames around larger areas that are not background and were not cut out. */
+  missed: Quad[];
 }
 
 const WORK_SIZE = 1400;
@@ -328,6 +336,71 @@ function boxAround(blob: Int32Array, w: number, h: number): Box | null {
   let n = 0;
   for (let i = a0; i < a1; i++) n += cu[i];
   return { angle, u0: u0 + a0, u1: u0 + a1, v0: v0 + b0, v1: v0 + b1, fill: n / ((a1 - a0) * (b1 - b0)) };
+}
+
+/**
+ * Prints that touch only at a corner or along a short stretch hang together by a narrow neck. Shrink the blob until it falls apart,
+ * then give every pixel back to the part that is nearest. Returns the parts, or null when it is all one piece.
+ */
+function atNeck(blob: Int32Array, w: number, h: number, least: number): Int32Array[] | null {
+  let x0 = w, x1 = 0, y0 = h, y1 = 0;
+  for (const k of blob) {
+    const y = (k / w) | 0, x = k - y * w;
+    x0 = Math.min(x0, x);
+    x1 = Math.max(x1, x);
+    y0 = Math.min(y0, y);
+    y1 = Math.max(y1, y);
+  }
+  // A copy with an empty rim all round, so that the holes inside the pictures can be filled from outside.
+  const bw = x1 - x0 + 3, bh = y1 - y0 + 3, solid = new Uint8Array(bw * bh).fill(1), own = new Uint8Array(bw * bh);
+  const local = (k: number) => (((k / w) | 0) - y0 + 1) * bw + (k % w) - x0 + 1;
+  for (const k of blob) own[local(k)] = 1;
+  const queue = new Int32Array(bw * bh);
+  let head = 0, tail = 1, body: Uint8Array | null = null;
+  solid[0] = 0;
+  while (head < tail) {
+    const k = queue[head++], x = k % bw;
+    for (const n of [x > 0 ? k - 1 : -1, x < bw - 1 ? k + 1 : -1, k - bw, k + bw]) if (n >= 0 && n < solid.length && solid[n] && !own[n]) {
+      solid[n] = 0;
+      queue[tail++] = n;
+    }
+  }
+  for (const r of [2, 4, 7, 11, 16, 22, 30, 40, 52, 66]) {
+    const cores = blobs(spread(solid, bw, bh, r, false), bw, bh, 1).filter((c) => c.length >= Math.max(0.4 * least, least - 2 * r) ** 2 * 0.5);
+    if (cores.length < 2) {
+      if (cores.length === 0) break;
+      // Something narrow may hang on it, such as the edge of the scanner lid.
+      if (!body && r <= least * 0.35) {
+        const core = new Uint8Array(bw * bh);
+        for (const k of cores[0]) core[k] = 1;
+        const fat = spread(core, bw, bh, r, true);
+        let all = 0, kept = 0;
+        for (let k = 0; k < fat.length; k++) if (solid[k]) {
+          all++;
+          if (fat[k]) kept++;
+        }
+        if (kept < 0.92 * all) body = fat;
+      }
+      continue;
+    }
+    const part = new Uint8Array(bw * bh);
+    head = tail = 0;
+    cores.forEach((c, i) => {
+      for (const k of c) {
+        part[k] = i + 1;
+        queue[tail++] = k;
+      }
+    });
+    while (head < tail) {
+      const k = queue[head++];
+      for (const n of [k - 1, k + 1, k - bw, k + bw]) if (solid[n] && !part[n]) {
+        part[n] = part[k];
+        queue[tail++] = n;
+      }
+    }
+    return cores.map((_, i) => blob.filter((k) => part[local(k)] === i + 1));
+  }
+  return body ? [blob.filter((k) => body[local(k)])] : null;
 }
 
 /** Finds thin ground-coloured lines that run right through a blob: the gaps between prints that nearly touch. */
@@ -836,8 +909,17 @@ export interface Trace {
   (stage: string, quads: Quad[], note?: string): void;
 }
 
-function search(work: Work, region: Uint8Array, rim: Uint8Array, regionArea: number, tiltFree: number, trace?: Trace): { found: Candidate[]; pages: Candidate[]; ground: Ground | null } {
-  const ground = learnGround(work, region, rim);
+/** For the second look: only this area is searched, and the prints that were found before stay as they are. */
+interface Again {
+  ground: Ground;
+  area: Uint8Array;
+  taken: Quad[];
+  /** A frame that may hold two prints. It is not offered again. */
+  not?: Quad;
+}
+
+function search(work: Work, region: Uint8Array, rim: Uint8Array, regionArea: number, tiltFree: number, trace?: Trace, again?: Again): { found: Candidate[]; pages: Candidate[]; ground: Ground | null } {
+  const ground = again?.ground ?? learnGround(work, region, rim);
   if (!ground) return { found: [], pages: [], ground };
   const { w, h } = work, f = new Finder(work, ground, region), long = Math.sqrt(regionArea);
   const leastSide = long * 0.07, leastArea = regionArea * 0.006;
@@ -861,7 +943,9 @@ function search(work: Work, region: Uint8Array, rim: Uint8Array, regionArea: num
     const here = turnedRect(box.angle, box.u0, box.v0, box.u1, box.v1);
     if (known.some((k) => Math.abs(k.fill - box.fill) < 0.08 && iou(k.quad, here) > 0.97)) return;
     known.push({ quad: here, fill: box.fill });
-    const gap = depth < 6 && Math.max(box.u1 - box.u0, box.v1 - box.v0) > 2 * leastSide ? gaps.find(blob, box, Math.round(leastSide)) : null;
+    const parts = again && depth < 4 ? atNeck(blob, w, h, leastSide) : null;
+    if (parts) for (const part of parts) explain(part, depth + 1);
+    const gap = !parts && depth < 6 && Math.max(box.u1 - box.u0, box.v1 - box.v0) > 2 * leastSide ? gaps.find(blob, box, Math.round(leastSide)) : null;
     if (gap) {
       const side = (k: number) => ((k % w) + 0.5) * gap.nx + (Math.floor(k / w) + 0.5) * gap.ny < gap.at;
       explain(blob.filter(side), depth + 1);
@@ -873,7 +957,7 @@ function search(work: Work, region: Uint8Array, rim: Uint8Array, regionArea: num
   };
   for (const t of levels) {
     const mask = new Uint8Array(w * h);
-    for (let k = 0; k < mask.length; k++) if (ground.far[k] > t) mask[k] = 1;
+    for (let k = 0; k < mask.length; k++) if (ground.far[k] > t && (!again || again.area[k])) mask[k] = 1;
     const open = spread(spread(mask, w, h, 2, false), w, h, 2, true);
     const shut = spread(spread(mask, w, h, 4, true), w, h, 4, false);
     for (const m of t === levels[0] ? [open, shut] : [mask, open, shut]) for (const b of blobs(m, w, h, leastArea * 0.4)) explain(b, 0);
@@ -925,16 +1009,29 @@ function search(work: Work, region: Uint8Array, rim: Uint8Array, regionArea: num
 
   const value = (c: Candidate) => c.score * Math.pow(Math.abs(area(c.quad)) / regionArea, 0.12);
   list.sort((a, b) => value(b) - value(a));
-  const keep: Candidate[] = [];
+  const keep: Candidate[] = [], taken = again?.taken ?? [];
+  /** Three sides are clear, and the fourth runs along the lid or a print that was found before. It will be marked as unsure. */
+  const hidden = (c: Candidate) => {
+    const weak = c.sides.reduce((s, side, i) => (side.seen < c.sides[s].seen ? i : s), 0), a = c.quad[weak], b = c.quad[(weak + 1) % 4], L = dist(a, b) || 1;
+    if (c.sides.some((s, i) => i !== weak && s.seen < 0.85)) return false;
+    let n = 0;
+    for (let i = 0; i < 20; i++) {
+      const t = (i + 0.5) / 20, x = a[0] + (b[0] - a[0]) * t + (4 * (b[1] - a[1])) / L, y = a[1] + (b[1] - a[1]) * t - (4 * (b[0] - a[0])) / L;
+      if (x < 0 || y < 0 || x >= w || y >= h || !region[(y | 0) * w + (x | 0)] || taken.some((q) => inside(q, x, y))) n++;
+    }
+    return n >= 10;
+  };
   for (const c of list) {
-    if (c.score < 0.5) continue;
+    if (c.score < (again ? 0.6 : 0.5) && !(again && c.score > 0.42 && hidden(c))) continue;
     const ac = Math.abs(area(c.quad));
-    if (keep.some((k) => overlap(k.quad, c.quad) > 0.08 * Math.min(ac, Math.abs(area(k.quad))))) continue;
+    if (again?.not && iou(again.not, c.quad) > 0.75) continue;
+    if (taken.some((q) => overlap(q, c.quad) > 0.08 * Math.min(ac, Math.abs(area(q))))) continue;
+    if (keep.some((k) => overlap(k.quad, c.quad) > (again ? 0.14 : 0.08) * Math.min(ac, Math.abs(area(k.quad))))) continue;
     keep.push(c);
   }
   trace?.('kept', keep.map((c) => c.quad), keep.map((c) => c.score.toFixed(2)).join(' '));
   for (const c of keep) {
-    const q = f.widen(c.quad, keep.filter((k) => k !== c).map((k) => k.quad));
+    const q = f.widen(c.quad, [...taken, ...keep.filter((k) => k !== c).map((k) => k.quad)]);
     if (q !== c.quad) {
       c.quad = f.refine(q, 3, 0.8);
       Object.assign(c, f.rate(c.quad));
@@ -967,6 +1064,71 @@ function quadRegion(w: number, h: number, q: Quad): { region: Uint8Array; rim: U
   }
   return { region, rim };
 }
+
+/** Marks everything inside the quads, and a little around them. */
+function covered(w: number, h: number, quads: Quad[], margin: number): Uint8Array {
+  const out = new Uint8Array(w * h);
+  for (const q of quads) {
+    const lines = [0, 1, 2, 3].map((i) => {
+      const a = q[i], b = q[(i + 1) % 4], L = dist(a, b) || 1, nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L;
+      return [nx, ny, nx * a[0] + ny * a[1] - margin];
+    });
+    const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+    for (let y = Math.max(0, Math.floor(Math.min(...ys) - margin)); y < Math.min(h, Math.max(...ys) + margin); y++) for (let x = Math.max(0, Math.floor(Math.min(...xs) - margin)); x < Math.min(w, Math.max(...xs) + margin); x++) {
+      if (lines.every((l) => l[0] * (x + 0.5) + l[1] * (y + 0.5) >= l[2])) out[y * w + x] = 1;
+    }
+  }
+  return out;
+}
+
+/** Without the edge of the scanner lid: a strip that is not background along nearly a whole side of the scan. */
+function withoutLid(work: Work, ground: Ground, region: Uint8Array): Uint8Array {
+  const { w, h } = work, out = region.slice(), limit = Math.max(ground.base * LEFT.level, ground.base + LEFT.more);
+  for (const [along, deep, at] of [[w, h, (i: number, d: number) => d * w + i], [w, h, (i: number, d: number) => (h - 1 - d) * w + i], [h, w, (i: number, d: number) => i * w + d], [h, w, (i: number, d: number) => i * w + w - 1 - d]] as [number, number, (i: number, d: number) => number][]) {
+    let lid = 0;
+    for (let d = 0; d < deep * 0.15; d++) {
+      let n = 0;
+      for (let i = 0; i < along; i++) if (!region[at(i, d)] || ground.far[at(i, d)] > limit) n++;
+      if (n > 0.93 * along) lid = d + 1;
+      else if (d > lid + 3) break;
+    }
+    // Deeper than that it is a picture.
+    if (lid && lid < deep * 0.12) for (let d = 0; d < lid + 3; d++) for (let i = 0; i < along; i++) out[at(i, d)] = 0;
+  }
+  return out;
+}
+
+/** This area and everything that hangs together with it and is neither background nor covered. */
+function joinedTo(work: Work, ground: Ground, region: Uint8Array, cover: Uint8Array, from: Uint8Array): Uint8Array {
+  const { w, h } = work, out = from.slice(), limit = ground.base * LEFT.level, queue: number[] = [];
+  for (let k = 0; k < out.length; k++) if (out[k]) queue.push(k);
+  while (queue.length) {
+    const k = queue.pop()!, x = k % w;
+    for (const n of [x > 0 ? k - 1 : -1, x < w - 1 ? k + 1 : -1, k - w, k + w]) if (n >= 0 && n < w * h && !out[n] && region[n] && !cover[n] && ground.far[n] > limit) {
+      out[n] = 1;
+      queue.push(n);
+    }
+  }
+  return out;
+}
+
+/** Larger areas of the region that are neither ground nor covered. Dust, pen strokes and shadows are too thin or too close to the ground. */
+function leftOver(work: Work, ground: Ground, region: Uint8Array, cover: Uint8Array, regionArea: number): Quad[] {
+  const { w, h } = work, long = Math.sqrt(regionArea), mask = new Uint8Array(w * h), limit = Math.max(ground.base * LEFT.level, ground.base + LEFT.more);
+  for (let k = 0; k < mask.length; k++) if (region[k] && !cover[k] && !ground.like[k] && ground.far[k] > limit) mask[k] = 1;
+  const r = Math.max(2, Math.round(long * LEFT.thin)), thick = spread(spread(spread(mask, w, h, 3, true), w, h, 3 + r, false), w, h, r, true);
+  const out: Quad[] = [];
+  for (const b of blobs(thick, w, h, regionArea * LEFT.area)) {
+    const box = boxAround(b, w, h);
+    if (!box || Math.min(box.u1 - box.u0, box.v1 - box.v0) < long * LEFT.side) continue;
+    // The frame is a first offer to a person: rather a little too large than too small.
+    const du = 4 + 0.03 * (box.u1 - box.u0), dv = 4 + 0.03 * (box.v1 - box.v0);
+    out.push(turnedRect(box.angle, box.u0 - du, box.v0 - dv, box.u1 + du, box.v1 + dv));
+  }
+  return out;
+}
+/** Limits for a leftover, as parts of the size of the place. On the working sets, half as thick and half as large gave no false warning either. */
+const LEFT = { level: 1.8, more: 3, thin: 0.007, area: 0.004, side: 0.04 };
 
 /**
  * A shadow is ground that gets darker and darker towards the paper. Follow it inward from the ground and return where it ends,
@@ -1133,11 +1295,20 @@ function sharpen(img: Pixels, q: Quad, scale: number, ground: Ground, work: Work
 }
 
 /** Find all prints on one scan. */
-export function detect(img: Pixels, trace?: Trace): Found[] {
+export function detect(img: Pixels, trace?: Trace): Detection {
+  const { found, missed } = examine(img, trace);
+  return { found, missed };
+}
+
+/** The same, with a function that tells which larger areas would be left over if only these prints had been cut out. */
+export function examine(img: Pixels, trace?: Trace): Detection & { left: (cut: Quad[]) => Quad[] } {
   const small = shrink(img), work: Work = { w: small.w, h: small.h, scale: small.scale, raw: small.px, soft: soften(small.px, small.w, small.h) };
   const { w, h } = work, whole = wholeRegion(w, h);
   const first = search(work, whole.region, whole.rim, w * h, 4, trace);
   const result: { c: Candidate; page: boolean; ground: Ground }[] = [];
+  /** The scan itself and every album page that was opened: places with a ground of their own. */
+  interface Place { quad: Quad | null; region: Uint8Array; rim: Uint8Array; size: number; tilt: number; ground: Ground }
+  const pages: Place[] = [];
   /** Look for prints inside a big rectangle. Only an album page is mostly its own plain ground once the prints are taken out. */
   const openPage = (c: Candidate): Candidate[] | null => {
     const size = Math.abs(area(c.quad));
@@ -1153,36 +1324,78 @@ export function detect(img: Pixels, trace?: Trace): Found[] {
     const covered = kids.reduce((s, k) => s + Math.abs(area(k.quad)), 0) / size, share = rest ? plain / rest : 1;
     if (!((kids.length >= 2 && share > 0.72) || (kids.length === 1 && covered < 0.42 && share > 0.9))) return null;
     for (const k of kids) result.push({ c: k, page: kids.length === 1, ground: again.ground });
+    pages.push({ quad: c.quad, ...r, size, tilt: 9, ground: again.ground });
     return kids;
   };
-  let left = first.found, opened = false;
+  let loose = first.found, opened = false;
   for (const p of first.pages.slice(0, 1)) {
-    const on = left.filter((c) => overlap(c.quad, p.quad) > 0.8 * Math.abs(area(c.quad))), before = result.length, kids = openPage(p);
+    const on = loose.filter((c) => overlap(c.quad, p.quad) > 0.8 * Math.abs(area(c.quad))), before = result.length, kids = openPage(p);
     if (!kids) continue;
     opened = true;
-    if (kids.length >= on.length) left = left.filter((c) => !on.includes(c));
-    else result.length = before;
+    if (kids.length >= on.length) loose = loose.filter((c) => !on.includes(c));
+    else {
+      result.length = before;
+      pages.pop();
+    }
   }
-  for (const c of left) if (openPage(c)) opened = true;
+  for (const c of loose) if (openPage(c)) opened = true;
   else result.push({ c, page: false, ground: first.ground! });
+
+  // A second look at what is left over. What was found before stays as it is.
+  const places: Place[] = first.ground ? [{ quad: null, region: withoutLid(work, first.ground, whole.region), rim: whole.rim, size: w * h, tilt: 4, ground: first.ground }, ...pages] : [];
+  const takenIn = (p: Place, list: { c: Candidate }[]) => [...list.map((r) => r.c.quad), ...pages.filter((o) => o !== p && p.quad === null).map((o) => o.quad!)];
+  const more: typeof result = [];
+  const unclear = (c: Candidate) => {
+    const a = dist(c.quad[0], c.quad[1]) + dist(c.quad[2], c.quad[3]), b = dist(c.quad[1], c.quad[2]) + dist(c.quad[3], c.quad[0]);
+    return Math.min(...c.sides.map((s) => s.seen)) < 0.6 || Math.max(a, b) / Math.min(a, b) > 1.95;
+  };
+  // A doubtful frame may hold two prints that touch. It gives way only to clear prints that fill it.
+  for (const p of places) for (const r of result.filter((x) => x.ground === p.ground && unclear(x.c))) {
+    const taken = takenIn(p, result.filter((x) => x !== r)), cover = covered(w, h, taken, 6), here = joinedTo(work, p.ground, p.region, cover, covered(w, h, [r.c.quad], 6)), size = Math.abs(area(r.c.quad));
+    const two = search(work, p.region, p.rim, p.size, p.tilt, trace && ((stage, quads, note) => trace(`inside ${stage}`, quads, note)), { ground: p.ground, area: here.map((v, k) => (v && p.region[k] && !cover[k] ? 1 : 0)), taken, not: r.c.quad }).found;
+    // Or it is a part of one print, and the second look sees all of it.
+    const better = two.length === 1 && two[0].score > r.c.score + 0.1 && overlap(two[0].quad, r.c.quad) > 0.93 * size;
+    if (!better && (two.length < 2 || two.some((c) => c.score < Math.min(0.8, r.c.score + 0.2) || c.score < r.c.score - 0.05 || (unclear(c) && c.score < r.c.score + 0.2)))) continue;
+    if (!leftOver(work, p.ground, here, covered(w, h, two.map((c) => c.quad), 6), p.size).length && two.reduce((s, c) => s + Math.abs(area(c.quad)), 0) > 0.6 * size) result.splice(result.indexOf(r), 1, ...two.map((c) => ({ ...r, c })));
+  }
+  for (const p of places) {
+    const taken = takenIn(p, [...result, ...more]), cover = covered(w, h, taken, 6);
+    if (!leftOver(work, p.ground, p.region, cover, p.size).length) continue;
+    const second = search(work, p.region, p.rim, p.size, p.tilt, trace && ((stage, quads, note) => trace(`second ${stage}`, quads, note)), { ground: p.ground, area: p.region.map((v, k) => (cover[k] ? 0 : v)), taken });
+    for (const c of second.found) more.push({ c, page: false, ground: p.ground });
+  }
 
   const finder = first.ground ? new Finder(work, first.ground, whole.region) : null;
   // A photo that was cut out before has no background. Keep it as it is, do not cut the sky out of it.
   if (first.ground && !opened && result.length < 4) {
-    let rest = 0, plain = 0, rim = 0, calm = 0;
-    for (let k = 0; k < w * h; k += 7) {
-      const like = first.ground.like[k];
-      if (whole.rim[k]) {
-        rim++;
-        if (like) calm++;
-      }
-      if (result.some((q) => inside(q.c.quad, k % w, Math.floor(k / w)))) continue;
-      rest++;
-      if (like) plain++;
+    const like = first.ground.like;
+    let rim = 0, calm = 0;
+    for (let k = 0; k < w * h; k += 7) if (whole.rim[k]) {
+      rim++;
+      if (like[k]) calm++;
     }
-    const share = plain / Math.max(1, rest), weak = (c: Candidate) => c.score < 0.9 || share < 0.7 || c.quad.filter((p, i) => finder!.onEdge(p, c.quad[(i + 1) % 4])).length >= 3;
-    if (Math.min(w, h) > 60 && (share < 0.955 || calm < 0.55 * rim) && result.every((r) => weak(r.c))) return [{ quad: [[0, 0], [img.width, 0], [img.width, img.height], [0, img.height]], score: 0.5, doubts: ['whole'] }];
+    /** How much of the area outside these prints is background. */
+    const plain = (list: typeof result) => {
+      let rest = 0, n = 0;
+      for (let k = 0; k < w * h; k += 7) if (!list.some((q) => inside(q.c.quad, k % w, Math.floor(k / w)))) {
+        rest++;
+        if (like[k]) n++;
+      }
+      return n / Math.max(1, rest);
+    };
+    const share = plain(result), weak = (c: Candidate) => c.score < 0.9 || share < 0.7 || c.quad.filter((p, i) => finder!.onEdge(p, c.quad[(i + 1) % 4])).length >= 3;
+    if (Math.min(w, h) > 60 && (share < 0.955 || calm < 0.55 * rim) && result.every((r) => weak(r.c))) {
+      // Unless the second look explains all of it. Two prints that touch hide a part of each other's side, so they may score less.
+      const all = [...result, ...more], clear = more.length > 0 && calm >= 0.55 * rim && more.every((r) => r.c.score > (all.length > 1 ? 0.7 : 0.85)) && plain(all) >= (all.length > 1 ? 0.97 : 0.955);
+      if (!clear) return { found: [{ quad: [[0, 0], [img.width, 0], [img.width, img.height], [0, img.height]], score: 0.5, doubts: ['whole'] }], missed: [], left: () => [] };
+    }
   }
+  result.push(...more);
+  const toScan = (q: Quad) => q.map(([x, y]) => [Math.min(img.width, Math.max(0, (x * img.width) / w)), Math.min(img.height, Math.max(0, (y * img.height) / h))] as Pt) as Quad;
+  const left = (cut: Quad[]) => {
+    const small = cut.map((q) => q.map(([x, y]) => [(x * w) / img.width, (y * h) / img.height] as Pt) as Quad);
+    return places.flatMap((p) => leftOver(work, p.ground, p.region, covered(w, h, [...small, ...(p.quad ? [] : pages.map((o) => o.quad!))], 6), p.size)).map((q) => upright(toScan(q)));
+  };
   const found: Found[] = result.map(({ c, page, ground }) => {
     const full = c.quad.map(([x, y]) => [(x * img.width) / w, (y * img.height) / h] as Pt) as Quad;
     const quad = upright(sharpen(img, full, small.scale, ground, work, (a, b) => {
@@ -1209,5 +1422,5 @@ export function detect(img: Pixels, trace?: Trace): Found[] {
     if (r && mid(f)[1] - mid(r[0])[1] < high * 0.5) r.push(f);
     else rows.push([f]);
   }
-  return rows.flatMap((r) => r.sort((a, b) => mid(a)[0] - mid(b)[0]));
+  return { found: rows.flatMap((r) => r.sort((a, b) => mid(a)[0] - mid(b)[0])), missed: left(found.map((f) => f.quad)), left };
 }

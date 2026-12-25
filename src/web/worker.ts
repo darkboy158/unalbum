@@ -96,13 +96,13 @@ async function handle(m: ToWorker): Promise<void> {
     const preview = reduce(scan.image, m.preview);
     post({ type: 'preview', id, preview, facts: scan.facts });
     const steps: Record<string, number> = { blobs: 0.4, rated: 0.75, kept: 0.8, wide: 0.92 };
-    const found = detect(scan.image, (name) => post({ type: 'progress', id, step: 'finding', done: steps[name] ?? 0.5 }));
+    const { found, missed } = detect(scan.image, (name) => post({ type: 'progress', id, step: 'finding', done: steps[name] ?? 0.95 }));
     const s = preview.width / scan.image.width;
     const prints = found.map(({ quad, doubts }) => {
       const trim = doubts.includes('whole') ? 0 : safeTrim(quad), small = trimQuad(quad, trim).map(([x, y]) => [x * s, y * s]) as typeof quad;
       return { quad, doubts, cut: warp(preview, small) };
     });
-    post({ type: 'found', id, prints }, prints.map((p) => p.cut.data.buffer as ArrayBuffer));
+    post({ type: 'found', id, prints, missed }, prints.map((p) => p.cut.data.buffer as ArrayBuffer));
     return;
   }
   const scan = await open(m.source, (done) => post({ type: 'progress', id, step: 'reading', done }));

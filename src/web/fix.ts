@@ -2,7 +2,7 @@
 import { area, dist, isConvex, upright } from '../core/geometry.ts';
 import type { Pt, Quad } from '../core/types.ts';
 import { $, el, paint, say, svg } from './dom.ts';
-import { canUndo, makePrint, refreshPrint, remember, undo, type Print, type ScanItem } from './state.ts';
+import { canUndo, makePrint, refreshPrint, remember, stillMissed, undo, type Print, type ScanItem } from './state.ts';
 
 const why: Record<string, string> = {
   'faint-side': 'One side of this photo was hard to see. Please check its four corners.',
@@ -14,7 +14,7 @@ const why: Record<string, string> = {
 export const reason = (p: Print) => why[p.doubts[0]] ?? '';
 
 const dialog = $<HTMLDialogElement>('fix'), stage = $('stage'), note = $('fix-note'), picks = $('picks');
-let scan: ScanItem, current: Print | null = null, scale = 1, adding = false, strength = 0, closed: () => void = () => {};
+let scan: ScanItem, current: Print | null = null, spot: Quad | null = null, scale = 1, adding = false, strength = 0, closed: () => void = () => {};
 const sheet = el('div', { class: 'sheetview' }), picture = el('canvas'), lines = svg('svg'), loupe = el('canvas', { class: 'loupe', width: 296, height: 296, hidden: true });
 sheet.append(picture, lines as unknown as Node);
 stage.append(sheet, loupe);
@@ -130,28 +130,37 @@ function layout(): void {
     b.style.left = `${((q[0][0] + q[2][0]) / 2) * scale}px`;
     b.style.top = `${((q[0][1] + q[2][1]) / 2) * scale}px`;
   });
+  const lost = stillMissed(scan);
+  sheet.querySelectorAll<HTMLElement>('.ask').forEach((b, i) => {
+    const q = lost[i];
+    if (!q) return;
+    b.style.left = `${((q[0][0] + q[2][0]) / 2) * scale}px`;
+    b.style.top = `${((q[0][1] + q[2][1]) / 2) * scale}px`;
+  });
   lines.querySelectorAll('polygon').forEach((p, i) => list[i] && p.setAttribute('points', list[i].quad.map((c) => c.join()).join(' ')));
 }
 
 /** Build the outlines, numbers and buttons again. */
 function draw(): void {
-  const list = scan.prints!;
+  const list = scan.prints!, lost = stillMissed(scan);
+  if (spot && !lost.includes(spot)) spot = null;
   lines.setAttribute('viewBox', `0 0 ${scan.facts!.width} ${scan.facts!.height}`);
   lines.replaceChildren(...list.map((p) => {
     const e = svg('polygon', { class: p === current ? 'on' : '' });
     e.addEventListener('pointerdown', (ev) => grab(ev as PointerEvent, p));
     return e;
-  }));
-  sheet.querySelectorAll('.num').forEach((n) => n.remove());
+  }), ...lost.map((q) => svg('polygon', { class: q === spot ? 'lost on' : 'lost', points: q.map((c) => c.join()).join(' ') })));
+  sheet.querySelectorAll('.num, .ask').forEach((n) => n.remove());
   sheet.insertBefore(document.createDocumentFragment(), corners[0]);
   list.forEach((p, i) => {
     const kind = `${p === current ? ' on' : ''}${p.doubts.length ? ' doubt' : ''}`;
     if (p !== current) sheet.insertBefore(el('button', { type: 'button', class: `num${kind}`, tabIndex: -1, 'aria-hidden': 'true', onclick: () => select(p) }, String(i + 1)), corners[0]);
     else sheet.insertBefore(el('span', { class: 'num', hidden: true }), corners[0]);
   });
+  for (const q of lost) sheet.insertBefore(el('button', { type: 'button', class: q === spot ? 'ask on' : 'ask', tabIndex: -1, 'aria-hidden': 'true', onclick: () => ask(q) }, '?'), corners[0]);
   const had = picks.contains(document.activeElement);
-  picks.replaceChildren(...list.map((p, i) => el('button', { type: 'button', class: p === current ? 'on' : '', 'aria-pressed': p === current, 'aria-label': `Photo ${i + 1}${p.doubts.length ? ', please check' : ''}`, onclick: () => select(p) }, `${i + 1}${p.doubts.length ? ' ?' : ''}`)));
-  if (had) (picks.children[Math.max(0, list.indexOf(current!))] as HTMLElement | undefined)?.focus();
+  picks.replaceChildren(...list.map((p, i) => el('button', { type: 'button', class: p === current ? 'on' : '', 'aria-pressed': p === current, 'aria-label': `Photo ${i + 1}${p.doubts.length ? ', please check' : ''}`, onclick: () => select(p) }, `${i + 1}${p.doubts.length ? ' ?' : ''}`)), ...lost.map((q) => el('button', { type: 'button', class: q === spot ? 'ask on' : 'ask', 'aria-pressed': q === spot, 'aria-label': 'Part of the scan that was not cut out', onclick: () => ask(q) }, '?')));
+  if (had) (picks.children[spot ? list.length + lost.indexOf(spot) : Math.max(0, list.indexOf(current!))] as HTMLElement | undefined)?.focus();
   for (const id of ['fix-turn', 'fix-split', 'fix-remove']) $<HTMLButtonElement>(id).disabled = !current;
   $<HTMLButtonElement>('fix-undo').disabled = !canUndo(scan);
   $('fix-add').setAttribute('aria-pressed', String(adding));
@@ -165,6 +174,17 @@ function draw(): void {
       current!.doubts = [];
       draw();
     } }, 'It is right as it is'));
+  } else if (spot) {
+    const q = spot;
+    note.classList.add('warn');
+    note.replaceChildren('This part of the scan was not cut out. Is there a photo?', el('button', { type: 'button', id: 'lost-add', onclick: () => add(q.map((c) => [...c]) as Quad) }, 'Yes, cut it out'), el('button', { type: 'button', id: 'lost-none', onclick: () => {
+      remember(scan);
+      scan.missed = scan.missed.filter((m) => m !== q);
+      const next = stillMissed(scan)[0];
+      if (next) ask(next);
+      else select(scan.prints![0] ?? null);
+      (picks.querySelector<HTMLElement>('.on') ?? $('fix-add')).focus();
+    } }, 'No, nothing is missing'));
   } else note.replaceChildren(current ? 'Pull a round corner to where the corner of the photo is.' : list.length ? 'Choose a photo to change it.' : 'Press "Add a missed photo" to begin.');
   layout();
   show();
@@ -172,6 +192,14 @@ function draw(): void {
 
 function select(p: Print | null): void {
   current = p;
+  spot = null;
+  draw();
+}
+/** Look at a part that was not cut out. */
+function ask(q: Quad): void {
+  adding = false;
+  current = null;
+  spot = q;
   draw();
 }
 
@@ -252,6 +280,7 @@ $('fix-add').addEventListener('click', (e) => {
   if ((e as MouseEvent).detail === 0) return addMiddle();
   adding = !adding;
   current = null;
+  spot = null;
   draw();
 });
 $('fix-turn').addEventListener('click', () => {
@@ -307,14 +336,16 @@ dialog.addEventListener('close', () => {
 });
 new ResizeObserver(() => dialog.open && layout()).observe(stage);
 
-export function openFix(item: ScanItem, print: Print | null, options: { add?: boolean; strength: number; done: () => void }): void {
+export function openFix(item: ScanItem, print: Print | null, options: { add?: boolean; lost?: boolean; strength: number; done: () => void }): void {
   scan = item;
   strength = options.strength;
   closed = options.done;
   adding = Boolean(options.add);
-  current = adding ? null : (print ?? item.prints!.find((p) => p.doubts.length) ?? item.prints![0] ?? null);
+  spot = options.lost ? (stillMissed(item)[0] ?? null) : null;
+  current = adding || spot ? null : (print ?? item.prints!.find((p) => p.doubts.length) ?? item.prints![0] ?? null);
   paint(picture, item.preview!);
   dialog.showModal();
   draw();
-  if (!adding) (picks.children[Math.max(0, item.prints!.indexOf(current!))] as HTMLElement | undefined)?.focus();
+  if (spot) $('lost-add').focus();
+  else if (!adding) (picks.children[Math.max(0, item.prints!.indexOf(current!))] as HTMLElement | undefined)?.focus();
 }

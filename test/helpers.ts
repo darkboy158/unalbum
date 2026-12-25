@@ -24,6 +24,13 @@ export function differ(a: ArrayLike<number>, b: ArrayLike<number>): { max: numbe
 }
 
 const shadow = { dx: 3, dy: 4, blur: 5, dark: 0.35 };
+/** Puts an oval photo on a drawn scan: a picture that no straight cut fits. */
+export function oval(img: Pixels, cx: number, cy: number, rx: number, ry: number): Pixels {
+  const data = img.data.slice(), p = picture('garden', rx * 2, ry * 2, 9);
+  for (let y = 0; y < ry * 2; y++) for (let x = 0; x < rx * 2; x++) if (((x - rx) / rx) ** 2 + ((y - ry) / ry) ** 2 < 1) data.set(p.data.subarray((y * rx * 2 + x) * 3, (y * rx * 2 + x) * 3 + 3), ((y + cy - ry) * img.width + x + cx - rx) * 3);
+  return { ...img, data };
+}
+
 /** Four prints that do not touch, on the ground asked for. */
 export const fourPrints = (ground: ScanSpec['ground'], more: Partial<ScanSpec> = {}): ScanSpec => ({
   name: `four on ${ground}`, seed: 900, width: 1000, height: 1300, ground, noise: 1.2, uneven: 0.02, dust: 5, shadow,

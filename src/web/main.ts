@@ -7,7 +7,7 @@ import { $, calm, el, paint, say, svg } from './dom.ts';
 import { openFix, reason } from './fix.ts';
 import { openLook, type LookActions } from './look.ts';
 import type { FromWorker, PhotoJob, ToWorker } from './protocol.ts';
-import { makePrint, photoSize, refreshPrint, remember, scans, trimOf, undo, type Print, type ScanItem } from './state.ts';
+import { makePrint, photoSize, refreshPrint, remember, scans, stillMissed, trimOf, undo, type Print, type ScanItem } from './state.ts';
 import SAMPLE from './sample.jpg';
 
 declare const WORKER: string;
@@ -17,6 +17,7 @@ const workerUrl = URL.createObjectURL(new Blob([WORKER], { type: 'text/javascrip
 const sampleFile = new File([Uint8Array.from(atob(SAMPLE), (c) => c.charCodeAt(0))], 'Sample page.jpg', { type: 'image/jpeg' });
 $<HTMLImageElement>('sample-picture').src = URL.createObjectURL(sampleFile);
 
+const LOST = 'Something on this scan was not cut out. Please check.';
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const allPrints = () => scans.flatMap((scan) => (scan.prints ?? []).map((print) => ({ scan, print })));
 
@@ -30,7 +31,7 @@ function addFiles(files: File[]): void {
   start.hidden = true;
   $('more').hidden = false;
   for (const file of files) {
-    const scan: ScanItem = { id: ++serial, file, name: file.name.replace(/\.[a-z0-9]{2,5}$/i, ''), preview: null, facts: null, prints: null, error: '' };
+    const scan: ScanItem = { id: ++serial, file, name: file.name.replace(/\.[a-z0-9]{2,5}$/i, ''), preview: null, facts: null, prints: null, missed: [], error: '' };
     scans.push(scan);
     const view = el('section', { class: 'scan', 'aria-label': scan.name });
     views.set(scan.id, view);
@@ -68,10 +69,11 @@ function listen(w: Worker): Worker {
       render(scan);
     } else if (m.type === 'found') {
       scan.prints = m.prints.map((p) => makePrint(scan, p.quad, p.doubts, false, refresh.checked ? GENTLE : 0, p.cut));
+      scan.missed = m.missed;
       saved = false;
       render(scan, true);
       const unsure = scan.prints.filter((p) => p.doubts.length).length;
-      say(`${many(scan.prints.length, 'photo')} found on ${scan.name}.${unsure ? ` Please check ${unsure}.` : ''}`);
+      say(`${many(scan.prints.length, 'photo')} found on ${scan.name}.${unsure ? ` Please check ${unsure}.` : ''}${scan.missed.length ? ` ${LOST}` : ''}`);
     } else if (m.type === 'failed') {
       scan.error = m.message;
       render(scan);
@@ -130,14 +132,21 @@ function render(scan: ScanItem, arrive = false): void {
     t.textContent = String(i + 1);
     marks.append(t);
   }
+  const lost = stillMissed(scan);
+  for (const q of lost) {
+    const t = svg('text', { class: 'lost', x: (q[0][0] + q[2][0]) / 2, y: (q[0][1] + q[2][1]) / 2 });
+    t.style.fontSize = `${w * 0.07}px`;
+    t.textContent = '?';
+    marks.append(svg('polygon', { class: 'lost', points: q.map((c) => c.join()).join(' ') }), t);
+  }
   paper.append(marks as unknown as Node);
   sheet.append(el('p', {}, `${many(scan.prints.length, 'photo')} found`), ...facts(scan).map((t) => el('p', { class: 'facts' }, t)), el('button', { type: 'button', class: 'plain', onclick: () => fix(scan, null) }, 'Fix the edges'));
   if (!scan.prints.length) {
-    view.replaceChildren(sheet, el('div', { class: 'nothing' }, el('p', {}, 'No photo was found on this scan. You can draw the frames yourself.'), el('button', { type: 'button', class: 'go', onclick: () => fix(scan, null, true) }, 'Draw a frame')));
+    view.replaceChildren(sheet, el('div', { class: 'nothing' }, el('p', {}, 'No photo was found on this scan. You can draw the frames yourself.'), el('button', { type: 'button', class: 'go', onclick: () => fix(scan, null, !lost.length, lost.length > 0) }, 'Draw a frame')));
     return update();
   }
   const rail = el('ul', { class: 'rail' }, ...scan.prints.map((p, i) => card(scan, p, i)));
-  view.replaceChildren(sheet, rail);
+  view.replaceChildren(sheet, lost.length ? el('div', { class: 'found' }, el('div', { class: 'alert' }, el('p', {}, LOST), el('button', { type: 'button', class: 'plain', onclick: () => fix(scan, null, false, true) }, 'Show me')), rail) : rail);
   update();
   if (arrive) liftOff(scan, paper, rail);
 }
@@ -181,8 +190,8 @@ function liftOff(scan: ScanItem, paper: HTMLElement, rail: HTMLElement): void {
 
 // ---- Changing ----
 
-function fix(scan: ScanItem, p: Print | null, add = false): void {
-  openFix(scan, p, { add, strength: refresh.checked ? GENTLE : 0, done: () => {
+function fix(scan: ScanItem, p: Print | null, add = false, lost = false): void {
+  openFix(scan, p, { add, lost, strength: refresh.checked ? GENTLE : 0, done: () => {
     saved = false;
     render(scan);
   } });

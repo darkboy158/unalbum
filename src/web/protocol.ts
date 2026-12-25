@@ -31,7 +31,7 @@ export type ToWorker =
 export type FromWorker =
   | { type: 'progress'; id: number; done: number; step: 'reading' | 'finding' | 'saving' }
   | { type: 'preview'; id: number; preview: Pixels; facts: ScanFacts }
-  | { type: 'found'; id: number; prints: { quad: Quad; doubts: Doubt[]; cut: Pixels }[] }
+  | { type: 'found'; id: number; prints: { quad: Quad; doubts: Doubt[]; cut: Pixels }[]; missed: Quad[] }
   | { type: 'photo'; id: number; key: number; bytes: Uint8Array; width: number; height: number }
   | { type: 'done'; id: number }
   | { type: 'failed'; id: number; message: string };

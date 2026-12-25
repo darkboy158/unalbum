@@ -13,7 +13,7 @@ import { wideProfile } from '../../src/core/profile.ts';
 import { readInfo } from '../../src/core/read-info.ts';
 import { drawScan } from '../../src/gen/scan.ts';
 import type { Pixels } from '../../src/core/types.ts';
-import { differ, fourPrints, info } from '../helpers.ts';
+import { differ, fourPrints, info, oval } from '../helpers.ts';
 import { chrome, openPage, start } from './browser.ts';
 
 const work = fileURLToPath(new URL('../../.work/page-test/', import.meta.url)), down = join(work, 'down');
@@ -329,6 +329,38 @@ test('WebP and TIFF scans open, and a doubtful photo asks to be checked', async 
   await page.click('#fix-note button');
   await page.click('#fix-done');
   await page.waitForFunction(() => !document.querySelector('.check'), { timeout: 3000 });
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test('something that was not cut out is shown, and can be added from there or dismissed', async () => {
+  const half = drawScan({ ...spec, prints: spec.prints.slice(0, 3) }), file = join(work, 'oval.jpg');
+  writeFileSync(file, writeJpeg(oval({ width: half.width, height: half.height, channels: 3, data: half.rgb }, 720, 990, 170, 210), 95, info()));
+  const { page, errors } = await openPage(browser, 390, 844, true), cards = () => page.$$eval('.card', (c) => c.length), alerts = () => page.$$eval('.alert', (c) => c.length);
+  await drop(page, [file]);
+  await found(page);
+  assert.equal(await cards(), 3);
+  assert.match(await page.$eval('.alert', (e) => e.textContent!), /Something on this scan was not cut out\. Please check\./);
+  // Say that there is a photo.
+  await page.tap('.alert button');
+  assert.equal(await page.evaluate(() => document.activeElement!.id), 'lost-add');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.$$eval('#picks button', (b) => b.length), 4);
+  await page.tap('#fix-done');
+  await page.waitForFunction(() => document.querySelectorAll('.card').length === 4, { timeout: 3000 });
+  assert.equal(await alerts(), 0);
+  const [w, h] = await page.$eval('.card:last-child canvas', (c) => [(c as HTMLCanvasElement).width, (c as HTMLCanvasElement).height]);
+  assert.ok(w > 335 && w < 400 && h > 415 && h < 490, `${w} x ${h}`);
+  // Take that back, and say that nothing is missing.
+  await page.keyboard.down('Control');
+  await page.keyboard.press('z');
+  await page.keyboard.up('Control');
+  assert.deepEqual([await cards(), await alerts()], [3, 1]);
+  await page.tap('.alert button');
+  await page.tap('#lost-none');
+  await page.tap('#fix-done');
+  await page.waitForFunction(() => !document.querySelector('.alert'), { timeout: 3000 });
+  assert.equal(await cards(), 3);
   assert.deepEqual(errors, []);
   await page.close();
 });

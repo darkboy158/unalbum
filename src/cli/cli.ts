@@ -13,7 +13,7 @@ import { readPng, writePng } from '../core/png.ts';
 import { readInfo } from '../core/read-info.ts';
 import { apply, plan } from '../core/repair.ts';
 import { readTiff } from '../core/tiff.ts';
-import type { Pixels } from '../core/types.ts';
+import type { Pixels, Quad } from '../core/types.ts';
 import { orient, reduce, safeTrim, trimQuad, warp } from '../core/warp.ts';
 
 const HELP = `unalbum - cuts a scan of several prints into separate, straight photos
@@ -31,7 +31,8 @@ const HELP = `unalbum - cuts a scan of several prints into separate, straight ph
   --help, --version
 
 Reads JPEG, PNG and TIFF. Existing files are never replaced.
-Photos it is not sure about are marked "please check": correct those in the web page.`;
+Photos it is not sure about are marked "please check": correct those in the web page.
+When a larger area was neither background nor cut out, it says so.`;
 
 const WHY: Record<string, string> = { 'faint-side': 'one side was hard to see', 'maybe-two': 'may be two photos in one', 'odd-shape': 'unusual shape', 'page-or-print': 'may be a part of the page', whole: 'no background found, kept whole' };
 const fail = (text: string): never => {
@@ -88,6 +89,13 @@ async function read(path: string): Promise<{ image: Pixels; info: Pick<PhotoInfo
   return { image: orient(image, orientation), info: { dpi, icc, srgb: false, scanned }, notes };
 }
 
+/** Says where a frame lies, in words and pixels. */
+function where(img: Pixels, q: Quad): string {
+  const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]), third = (v: number, all: number, names: string[]) => names[Math.min(2, Math.floor((3 * v) / all))];
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)], row = third((y0 + y1) / 2, img.height, ['top', 'middle', 'bottom']), col = third((x0 + x1) / 2, img.width, ['left', 'centre', 'right']);
+  return `${row === 'middle' && col === 'centre' ? 'middle' : `${row} ${col}`}, about ${Math.round(x1 - x0)} x ${Math.round(y1 - y0)} pixels`;
+}
+
 async function run(): Promise<void> {
   const date = opt.year ? parseDate(opt.year) : null, album = safe(opt.album!), strength = opt.refresh === undefined ? 0 : Math.min(100, Number(opt.refresh)) / 100;
   if (opt.year && !date) fail(`"${opt.year}" is not a date I understand. Use 1974, 1974-08 or 1974-08-15.`);
@@ -98,7 +106,7 @@ async function run(): Promise<void> {
   });
   if (!files.length) fail('No JPEG, PNG or TIFF pictures there.');
   const ext = opt.png ? 'png' : 'jpg', given = Boolean(date || album), out = resolve(opt.out!);
-  let total = 0, unsure = 0, bad = 0;
+  let total = 0, unsure = 0, bad = 0, lost = 0;
   for (const file of files) {
     let scan;
     try {
@@ -108,7 +116,7 @@ async function run(): Promise<void> {
       console.log(`${basename(file)}: not read. ${(e as Error).message}`);
       continue;
     }
-    const found = detect(scan.image);
+    const { found, missed } = detect(scan.image);
     console.log(`${basename(file)}: ${found.length} photo${found.length === 1 ? '' : 's'}${scan.info.dpi ? `, ${Math.round(scan.info.dpi)} dpi` : ''}${scan.notes.length ? ` (${scan.notes.join('; ')})` : ''}`);
     for (const [i, { quad, doubts }] of found.entries()) {
       total++;
@@ -127,7 +135,12 @@ async function run(): Promise<void> {
       writeFileSync(join(out, name), bytes, { flag: 'wx' });
       console.log(`  ${name}  ${photo.width} x ${photo.height}${check}`);
     }
+    if (missed.length) {
+      lost++;
+      console.log(`  Something on this scan was not cut out. Please check: ${missed.map((q) => where(scan.image, q)).join('; ')}`);
+    }
   }
   console.log(`\n${total} photo${total === 1 ? '' : 's'} from ${files.length - bad} scan${files.length - bad === 1 ? '' : 's'}${opt.list ? '' : ` in ${out}`}${unsure ? `. Please check ${unsure}.` : '.'}`);
+  if (lost) console.log(`On ${lost} scan${lost === 1 ? '' : 's'} something was not cut out. Open ${lost === 1 ? 'it' : 'them'} in the web page and add the missing photo there: unalbum`);
   process.exitCode = bad ? 1 : 0;
 }

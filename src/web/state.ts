@@ -1,6 +1,6 @@
 // The scans, their prints, and the way back.
 import type { Doubt } from '../core/detect.ts';
-import { quadSize } from '../core/geometry.ts';
+import { area, overlap, quadSize } from '../core/geometry.ts';
 import { plan, type Repair } from '../core/repair.ts';
 import type { Pixels, Quad } from '../core/types.ts';
 import { safeTrim, trimQuad, warp } from '../core/warp.ts';
@@ -28,6 +28,8 @@ export interface ScanItem {
   preview: Pixels | null;
   facts: ScanFacts | null;
   prints: Print[] | null;
+  /** Areas that are not background and were not cut out. A person can add a photo there or say that nothing is missing. */
+  missed: Quad[];
   error: string;
 }
 
@@ -59,8 +61,11 @@ export function photoSize(p: Print): { w: number; h: number } {
   return p.turns % 2 ? { w: h, h: w } : { w, h };
 }
 
+/** The missed areas that no print covers by now. */
+export const stillMissed = (scan: ScanItem) => scan.missed.filter((q) => !scan.prints!.some((p) => overlap(p.quad, q) > 0.5 * Math.abs(area(q))));
+
 // Undo keeps a copy of the prints of one scan before every change.
-interface Step { scan: ScanItem; prints: Print[]; tag: string; at: number }
+interface Step { scan: ScanItem; prints: Print[]; missed: Quad[]; tag: string; at: number }
 const steps: Step[] = [];
 const copy = (list: Print[]) => list.map((p) => ({ ...p, quad: p.quad.map((c) => [...c]) as Quad, doubts: [...p.doubts] }));
 
@@ -71,7 +76,7 @@ export function remember(scan: ScanItem, tag = ''): void {
     last.at = now;
     return;
   }
-  steps.push({ scan, prints: copy(scan.prints!), tag, at: now });
+  steps.push({ scan, prints: copy(scan.prints!), missed: scan.missed, tag, at: now });
   if (steps.length > 200) steps.shift();
 }
 export const canUndo = (scan?: ScanItem) => (scan ? steps.some((s) => s.scan === scan) : steps.length > 0);
@@ -83,6 +88,7 @@ export function undo(scan?: ScanItem): ScanItem | null {
     steps.splice(i, 1);
     if (!scans.includes(s.scan)) continue;
     s.scan.prints = s.prints;
+    s.scan.missed = s.missed;
     return s.scan;
   }
   return null;

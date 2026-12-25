@@ -15,7 +15,7 @@ if (!isMainThread) {
   parentPort!.on('message', (name: PictureName) => {
     let kept = 0, all = 0;
     for (const look of ['colour', 'faded', 'bw', 'sepia'] as const) for (const seed of [21, 22, 23]) {
-      const f = detect(draw(name, 900, 600, seed, look));
+      const f = detect(draw(name, 900, 600, seed, look)).found;
       all++;
       if (f.length === 1 && f[0].doubts.includes('whole')) kept++;
     }

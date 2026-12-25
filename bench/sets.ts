@@ -2,8 +2,8 @@
 // "tune" was looked at while the detector was written. "heldout" was written on the first day, before the detector existed,
 // and uses other seeds, other page materials and print shapes that "tune" does not have (round corners, felt, cloth, kraft paper).
 import { rng, type RGB } from '../src/gen/paint.ts';
-import { layout, type LayoutOptions } from '../src/gen/layout.ts';
-import type { Ground, PrintSpec, Quad, ScanSpec } from '../src/gen/scan.ts';
+import { gap, layout, type LayoutOptions } from '../src/gen/layout.ts';
+import { printCorners, type Ground, type PrintSpec, type Quad, type ScanSpec } from '../src/gen/scan.ts';
 
 const W = 1240, H = 1754; // A4 at 150 dpi
 
@@ -55,6 +55,46 @@ function flush(name: string, seed: number, ground: Ground, border: number, more:
     prints.push({ picture: names[Math.floor(r() * names.length)], seed: Math.floor(r() * 1e6), w, h, border, cx: right ? W - w / 2 : w / 2, cy: low ? H - h / 2 : h / 2, angle: 0 });
   }
   return { name, seed, width: W, height: H, ground, noise: 1.2, uneven: 0.02, prints, ...more };
+}
+
+interface Touch {
+  /** How far one print reaches into the other, in pixels. */
+  deep: number;
+  /** Difference in tilt, degrees. Small differences give a long stretch of contact. */
+  turn: number;
+  others: number;
+  /** One of the two hangs over the side of the scan. */
+  over?: boolean;
+  size?: [number, number];
+  border?: [number, number];
+  looks?: PrintSpec['look'][];
+}
+
+/** Two prints that touch each other, with others lying free on the same scan. */
+export function touching(name: string, seed: number, ground: Ground, o: Touch, more: Partial<ScanSpec> = {}): ScanSpec {
+  const r = rng(seed * 23), names = ['seaside', 'hills', 'portrait', 'night', 'snow', 'room', 'cake', 'car', 'garden', 'family', 'sunset', 'street', 'lake'] as const;
+  const [s0, s1] = o.size ?? [0.36, 0.44], half = Math.round(H / 2), low = r() > 0.5, pick = <T>(list: readonly T[]) => list[Math.floor(r() * list.length)];
+  const one = (angle: number): PrintSpec => {
+    const w = Math.round(W * (s0 + r() * (s1 - s0))), h = Math.round(w / pick([1.5, 1.4, 1.25, 1]));
+    return { picture: pick(names), seed: Math.floor(r() * 1e6), w, h, border: pick(o.border ?? [0, 14]), cx: 0, cy: 0, angle, look: pick(o.looks ?? ['colour']), fade: 0.4 + r() * 0.5 };
+  };
+  const tilt = (r() * 2 - 1) * 5, a = one(tilt), b = one(tilt + (r() > 0.5 ? 1 : -1) * o.turn);
+  a.cx = W * 0.27;
+  a.cy = b.cy = (low ? H - half : 0) + half / 2;
+  b.cy += (r() * 2 - 1) * 60;
+  // Push the second print against the first one.
+  let near = a.cx, far = W * 2;
+  for (let i = 0; i < 40; i++) {
+    b.cx = (near + far) / 2;
+    if (gap(printCorners(a), printCorners(b)) < -o.deep) near = b.cx;
+    else far = b.cx;
+  }
+  const xs = [...printCorners(a), ...printCorners(b)].map((p) => p[0]), x0 = Math.min(...xs), x1 = Math.max(...xs), move = o.over ? W + 6 + r() * 24 - x1 : (W - x0 - x1) / 2;
+  a.cx += move;
+  b.cx += move;
+  const free = layout(W, half - 30, seed, { count: o.others, tilt: 7, minGap: 25, size: o.size ?? [0.34, 0.42], border: o.border ?? [0, 14] });
+  for (const p of free) p.cy += low ? 0 : H - half + 30;
+  return { name, seed, width: W, height: H, ground, noise: 1.2, uneven: 0.02, prints: [...free, a, b], ...more };
 }
 
 const soft = { shadow: { dx: 3, dy: 4, blur: 5, dark: 0.35 } };
@@ -118,5 +158,46 @@ export function heldoutSet(): ScanSpec[] {
     photographed('photo-black', 9002, 'blackpage', 'wood', { count: 5, tilt: 5, minGap: 25, size: [0.27, 0.36], border: 12, looks: ['bw', 'sepia'] }, 0.06),
     photographed('photo-kraft', 9003, 'kraft', 'cloth', { count: 4, tilt: 5, minGap: 25, size: [0.28, 0.36], border: [0, 12], looks: ['faded', 'colour'] }, 0.07, soft),
     photographed('photo-white', 9004, 'page', 'wood', { count: 6, tilt: 4, minGap: 20, size: [0.24, 0.32] }, 0.05, { ...faint, captions: 4 }),
+  ];
+}
+
+/** Prints that touch. "touch" was looked at while the second look and the warning were written, "touch-heldout" was not. */
+/** The print on the right reaches a little under the open edge of the scanner lid. */
+export function atLid(name: string, seed: number, ground: Ground, lid: number, more: Partial<ScanSpec> = {}): ScanSpec {
+  const prints = layout(W - lid - 10, H, seed, { count: 4, tilt: 7, minGap: 25, size: [0.34, 0.42], border: [0, 14] }), right = (p: PrintSpec) => Math.max(...printCorners(p).map((c) => c[0]));
+  const last = prints.reduce((a, b) => (right(b) > right(a) ? b : a));
+  last.cx += W - lid + 3 + (seed % 4) * 4 - right(last);
+  return { name, seed, width: W, height: H, ground, noise: 1.2, uneven: 0.02, lid, prints, ...more };
+}
+
+export function touchSet(): ScanSpec[] {
+  const three = (name: string, seed: number, ground: Ground, o: Touch, more: Partial<ScanSpec> = {}) => [0, 1, 2].map((i) => touching(`${name}-${i + 1}`, seed + i, ground, o, more));
+  return [
+    ...three('corner-white', 4001, 'white', { deep: 2, turn: 7, others: 2 }, soft),
+    ...three('corner-black', 4011, 'black', { deep: 2, turn: 8, others: 2 }, { dust: 40 }),
+    ...three('corner-card', 4021, 'card', { deep: 3, turn: 6, others: 2 }, soft),
+    ...three('corner-page', 4031, 'page', { deep: 2, turn: 5, others: 2, looks: ['faded', 'bw', 'colour'] }, { ...soft, captions: 4 }),
+    ...three('corner-over-edge', 4041, 'black', { deep: 2, turn: 9, others: 2, over: true }, { dust: 30 }),
+    ...three('deeper', 4051, 'grey', { deep: 9, turn: 8, others: 2 }, soft),
+    ...three('long-contact', 4061, 'white', { deep: 3, turn: 1.2, others: 2 }, soft),
+    ...three('overlap', 4071, 'black', { deep: 45, turn: 6, others: 2 }),
+    ...three('only-two', 4081, 'white', { deep: 2, turn: 7, others: 0 }, soft),
+    ...[24, 40, 70].map((lid, i) => atLid(`at-the-lid-${i + 1}`, 4091 + i, (['white', 'card', 'page'] as const)[i], lid, soft)),
+  ];
+}
+
+export function touchHeldoutSet(): ScanSpec[] {
+  const three = (name: string, seed: number, ground: Ground, o: Touch, more: Partial<ScanSpec> = {}) => [0, 1, 2].map((i) => touching(`${name}-${i + 1}`, seed + i, ground, o, more));
+  return [
+    ...three('corner-white', 9101, 'white', { deep: 3, turn: 10, others: 3, size: [0.3, 0.4], border: [0, 20] }, { ...soft, dust: 30 }),
+    ...three('corner-black', 9111, 'black', { deep: 3, turn: 6, others: 3, size: [0.3, 0.4], border: [0, 18] }, { dust: 50 }),
+    ...three('corner-kraft', 9121, 'kraft', { deep: 2, turn: 7, others: 2, looks: ['faded', 'bw', 'colour'] }, { ...soft, captions: 5 }),
+    ...three('corner-felt', 9131, 'felt', { deep: 2, turn: 9, others: 2 }, soft),
+    ...three('corner-yellow', 9141, 'card', { deep: 4, turn: 5, others: 2, looks: ['faded', 'colour'] }, { ...soft, colour: [0.86, 0.68, 0.25] }),
+    ...three('corner-over-edge', 9151, 'white', { deep: 2, turn: 8, others: 2, over: true }, soft),
+    ...three('long-contact', 9161, 'black', { deep: 3, turn: 1.5, others: 2 }),
+    ...three('overlap', 9171, 'grey', { deep: 40, turn: 7, others: 2 }, soft),
+    ...three('only-two', 9181, 'black', { deep: 2, turn: 7, others: 0 }),
+    ...[30, 48, 62].map((lid, i) => atLid(`at-the-lid-${i + 1}`, 9191 + i, (['kraft', 'white', 'grey'] as const)[i], lid, { ...soft, dust: 40 })),
   ];
 }

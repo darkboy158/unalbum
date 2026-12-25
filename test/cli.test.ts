@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { writeJpeg } from '../src/core/jpeg.ts';
 import { readInfo } from '../src/core/read-info.ts';
+import { drawScan } from '../src/gen/scan.ts';
+import { fourPrints, info, oval } from './helpers.ts';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url)), sample = fileURLToPath(new URL('../src/web/sample.jpg', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'unalbum-')), scans = join(dir, 'scans'), out = join(dir, 'photos');
@@ -34,4 +37,17 @@ test('says what it cannot read and ends with an error code', () => {
   assert.match(r.stdout, /x\.jpg: not read/);
   assert.equal(spawnSync(process.execPath, [cli, join(dir, 'nowhere')]).status, 2);
   assert.equal(spawnSync(process.execPath, [cli, scans, '--year', 'soon']).status, 2);
+});
+
+test('says when something was not cut out, also with --list', () => {
+  const spec = fourPrints('white'), s = drawScan({ ...spec, prints: spec.prints.slice(0, 3) }), file = join(dir, 'oval.jpg');
+  writeFileSync(file, writeJpeg(oval({ width: s.width, height: s.height, channels: 3, data: s.rgb }, 720, 990, 170, 210), 95, info()));
+  for (const more of [['--list'], ['--out', join(dir, 'oval')]]) {
+    const r = spawnSync(process.execPath, [cli, file, ...more], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /3 photos/);
+    assert.match(r.stdout, /Something on this scan was not cut out\. Please check: bottom right, about \d+ x \d+ pixels/);
+    assert.match(r.stdout, /On 1 scan something was not cut out/);
+  }
+  assert.doesNotMatch(execFileSync(process.execPath, [cli, sample, '--list'], { encoding: 'utf8' }), /not cut out/);
 });

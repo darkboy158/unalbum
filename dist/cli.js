@@ -1462,6 +1462,64 @@ function boxAround(blob, w, h) {
   for (let i = a0; i < a1; i++) n += cu[i];
   return { angle, u0: u0 + a0, u1: u0 + a1, v0: v0 + b0, v1: v0 + b1, fill: n / ((a1 - a0) * (b1 - b0)) };
 }
+function atNeck(blob, w, h, least) {
+  let x0 = w, x1 = 0, y0 = h, y1 = 0;
+  for (const k of blob) {
+    const y = k / w | 0, x = k - y * w;
+    x0 = Math.min(x0, x);
+    x1 = Math.max(x1, x);
+    y0 = Math.min(y0, y);
+    y1 = Math.max(y1, y);
+  }
+  const bw = x1 - x0 + 3, bh = y1 - y0 + 3, solid = new Uint8Array(bw * bh).fill(1), own = new Uint8Array(bw * bh);
+  const local = (k) => ((k / w | 0) - y0 + 1) * bw + k % w - x0 + 1;
+  for (const k of blob) own[local(k)] = 1;
+  const queue = new Int32Array(bw * bh);
+  let head = 0, tail = 1, body = null;
+  solid[0] = 0;
+  while (head < tail) {
+    const k = queue[head++], x = k % bw;
+    for (const n of [x > 0 ? k - 1 : -1, x < bw - 1 ? k + 1 : -1, k - bw, k + bw]) if (n >= 0 && n < solid.length && solid[n] && !own[n]) {
+      solid[n] = 0;
+      queue[tail++] = n;
+    }
+  }
+  for (const r of [2, 4, 7, 11, 16, 22, 30, 40, 52, 66]) {
+    const cores = blobs(spread(solid, bw, bh, r, false), bw, bh, 1).filter((c) => c.length >= Math.max(0.4 * least, least - 2 * r) ** 2 * 0.5);
+    if (cores.length < 2) {
+      if (cores.length === 0) break;
+      if (!body && r <= least * 0.35) {
+        const core = new Uint8Array(bw * bh);
+        for (const k of cores[0]) core[k] = 1;
+        const fat = spread(core, bw, bh, r, true);
+        let all = 0, kept = 0;
+        for (let k = 0; k < fat.length; k++) if (solid[k]) {
+          all++;
+          if (fat[k]) kept++;
+        }
+        if (kept < 0.92 * all) body = fat;
+      }
+      continue;
+    }
+    const part = new Uint8Array(bw * bh);
+    head = tail = 0;
+    cores.forEach((c, i) => {
+      for (const k of c) {
+        part[k] = i + 1;
+        queue[tail++] = k;
+      }
+    });
+    while (head < tail) {
+      const k = queue[head++];
+      for (const n of [k - 1, k + 1, k - bw, k + bw]) if (solid[n] && !part[n]) {
+        part[n] = part[k];
+        queue[tail++] = n;
+      }
+    }
+    return cores.map((_, i) => blob.filter((k) => part[local(k)] === i + 1));
+  }
+  return body ? [blob.filter((k) => body[local(k)])] : null;
+}
 var GapFinder = class {
   work;
   ground;
@@ -1900,8 +1958,8 @@ function cross(lines) {
   }
   return out;
 }
-function search(work, region, rim, regionArea, tiltFree, trace) {
-  const ground = learnGround(work, region, rim);
+function search(work, region, rim, regionArea, tiltFree, trace, again) {
+  const ground = again?.ground ?? learnGround(work, region, rim);
   if (!ground) return { found: [], pages: [], ground };
   const { w, h } = work, f = new Finder(work, ground, region), long = Math.sqrt(regionArea);
   const leastSide = long * 0.07, leastArea = regionArea * 6e-3;
@@ -1924,7 +1982,9 @@ function search(work, region, rim, regionArea, tiltFree, trace) {
     const here = turnedRect(box.angle, box.u0, box.v0, box.u1, box.v1);
     if (known.some((k) => Math.abs(k.fill - box.fill) < 0.08 && iou(k.quad, here) > 0.97)) return;
     known.push({ quad: here, fill: box.fill });
-    const gap = depth < 6 && Math.max(box.u1 - box.u0, box.v1 - box.v0) > 2 * leastSide ? gaps.find(blob, box, Math.round(leastSide)) : null;
+    const parts = again && depth < 4 ? atNeck(blob, w, h, leastSide) : null;
+    if (parts) for (const part of parts) explain(part, depth + 1);
+    const gap = !parts && depth < 6 && Math.max(box.u1 - box.u0, box.v1 - box.v0) > 2 * leastSide ? gaps.find(blob, box, Math.round(leastSide)) : null;
     if (gap) {
       const side = (k) => (k % w + 0.5) * gap.nx + (Math.floor(k / w) + 0.5) * gap.ny < gap.at;
       explain(blob.filter(side), depth + 1);
@@ -1936,7 +1996,7 @@ function search(work, region, rim, regionArea, tiltFree, trace) {
   };
   for (const t of levels) {
     const mask = new Uint8Array(w * h);
-    for (let k = 0; k < mask.length; k++) if (ground.far[k] > t) mask[k] = 1;
+    for (let k = 0; k < mask.length; k++) if (ground.far[k] > t && (!again || again.area[k])) mask[k] = 1;
     const open = spread(spread(mask, w, h, 2, false), w, h, 2, true);
     const shut = spread(spread(mask, w, h, 4, true), w, h, 4, false);
     for (const m of t === levels[0] ? [open, shut] : [mask, open, shut]) for (const b of blobs(m, w, h, leastArea * 0.4)) explain(b, 0);
@@ -1976,24 +2036,36 @@ function search(work, region, rim, regionArea, tiltFree, trace) {
       rest++;
       if (ground.like[Math.min(h - 1, Math.max(0, y | 0)) * w + Math.min(w - 1, Math.max(0, x | 0))]) plain++;
     }
-    const covered = kids.reduce((s, k) => s + Math.abs(area(k.quad)), 0) / Math.abs(area(a.quad));
+    const covered2 = kids.reduce((s, k) => s + Math.abs(area(k.quad)), 0) / Math.abs(area(a.quad));
     const split = joined.some((q) => iou(q, a.quad) > 0.9);
-    if (rest === 0 || plain / rest > 0.5 || covered > 0.9 || split && covered > 0.4) loose.add(a);
+    if (rest === 0 || plain / rest > 0.5 || covered2 > 0.9 || split && covered2 > 0.4) loose.add(a);
   }
   list = list.filter((c) => !loose.has(c));
   const pages = [...loose].filter((c) => c.score > 0.75 && Math.abs(area(c.quad)) > regionArea * 0.22 && !joined.some((q) => iou(q, c.quad) > 0.9)).sort((x, y) => y.score - x.score);
   const value = (c) => c.score * Math.pow(Math.abs(area(c.quad)) / regionArea, 0.12);
   list.sort((a, b) => value(b) - value(a));
-  const keep = [];
+  const keep = [], taken = again?.taken ?? [];
+  const hidden = (c) => {
+    const weak = c.sides.reduce((s, side, i) => side.seen < c.sides[s].seen ? i : s, 0), a = c.quad[weak], b = c.quad[(weak + 1) % 4], L = dist(a, b) || 1;
+    if (c.sides.some((s, i) => i !== weak && s.seen < 0.85)) return false;
+    let n = 0;
+    for (let i = 0; i < 20; i++) {
+      const t = (i + 0.5) / 20, x = a[0] + (b[0] - a[0]) * t + 4 * (b[1] - a[1]) / L, y = a[1] + (b[1] - a[1]) * t - 4 * (b[0] - a[0]) / L;
+      if (x < 0 || y < 0 || x >= w || y >= h || !region[(y | 0) * w + (x | 0)] || taken.some((q) => inside(q, x, y))) n++;
+    }
+    return n >= 10;
+  };
   for (const c of list) {
-    if (c.score < 0.5) continue;
+    if (c.score < (again ? 0.6 : 0.5) && !(again && c.score > 0.42 && hidden(c))) continue;
     const ac = Math.abs(area(c.quad));
-    if (keep.some((k) => overlap(k.quad, c.quad) > 0.08 * Math.min(ac, Math.abs(area(k.quad))))) continue;
+    if (again?.not && iou(again.not, c.quad) > 0.75) continue;
+    if (taken.some((q) => overlap(q, c.quad) > 0.08 * Math.min(ac, Math.abs(area(q))))) continue;
+    if (keep.some((k) => overlap(k.quad, c.quad) > (again ? 0.14 : 0.08) * Math.min(ac, Math.abs(area(k.quad))))) continue;
     keep.push(c);
   }
   trace?.("kept", keep.map((c) => c.quad), keep.map((c) => c.score.toFixed(2)).join(" "));
   for (const c of keep) {
-    const q = f.widen(c.quad, keep.filter((k) => k !== c).map((k) => k.quad));
+    const q = f.widen(c.quad, [...taken, ...keep.filter((k) => k !== c).map((k) => k.quad)]);
     if (q !== c.quad) {
       c.quad = f.refine(q, 3, 0.8);
       Object.assign(c, f.rate(c.quad));
@@ -2024,6 +2096,60 @@ function quadRegion(w, h, q) {
   }
   return { region, rim };
 }
+function covered(w, h, quads, margin) {
+  const out = new Uint8Array(w * h);
+  for (const q of quads) {
+    const lines = [0, 1, 2, 3].map((i) => {
+      const a = q[i], b = q[(i + 1) % 4], L = dist(a, b) || 1, nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L;
+      return [nx, ny, nx * a[0] + ny * a[1] - margin];
+    });
+    const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+    for (let y = Math.max(0, Math.floor(Math.min(...ys) - margin)); y < Math.min(h, Math.max(...ys) + margin); y++) for (let x = Math.max(0, Math.floor(Math.min(...xs) - margin)); x < Math.min(w, Math.max(...xs) + margin); x++) {
+      if (lines.every((l) => l[0] * (x + 0.5) + l[1] * (y + 0.5) >= l[2])) out[y * w + x] = 1;
+    }
+  }
+  return out;
+}
+function withoutLid(work, ground, region) {
+  const { w, h } = work, out = region.slice(), limit = Math.max(ground.base * LEFT.level, ground.base + LEFT.more);
+  for (const [along, deep, at] of [[w, h, (i, d) => d * w + i], [w, h, (i, d) => (h - 1 - d) * w + i], [h, w, (i, d) => i * w + d], [h, w, (i, d) => i * w + w - 1 - d]]) {
+    let lid = 0;
+    for (let d = 0; d < deep * 0.15; d++) {
+      let n = 0;
+      for (let i = 0; i < along; i++) if (!region[at(i, d)] || ground.far[at(i, d)] > limit) n++;
+      if (n > 0.93 * along) lid = d + 1;
+      else if (d > lid + 3) break;
+    }
+    if (lid && lid < deep * 0.12) for (let d = 0; d < lid + 3; d++) for (let i = 0; i < along; i++) out[at(i, d)] = 0;
+  }
+  return out;
+}
+function joinedTo(work, ground, region, cover, from) {
+  const { w, h } = work, out = from.slice(), limit = ground.base * LEFT.level, queue = [];
+  for (let k = 0; k < out.length; k++) if (out[k]) queue.push(k);
+  while (queue.length) {
+    const k = queue.pop(), x = k % w;
+    for (const n of [x > 0 ? k - 1 : -1, x < w - 1 ? k + 1 : -1, k - w, k + w]) if (n >= 0 && n < w * h && !out[n] && region[n] && !cover[n] && ground.far[n] > limit) {
+      out[n] = 1;
+      queue.push(n);
+    }
+  }
+  return out;
+}
+function leftOver(work, ground, region, cover, regionArea) {
+  const { w, h } = work, long = Math.sqrt(regionArea), mask = new Uint8Array(w * h), limit = Math.max(ground.base * LEFT.level, ground.base + LEFT.more);
+  for (let k = 0; k < mask.length; k++) if (region[k] && !cover[k] && !ground.like[k] && ground.far[k] > limit) mask[k] = 1;
+  const r = Math.max(2, Math.round(long * LEFT.thin)), thick = spread(spread(spread(mask, w, h, 3, true), w, h, 3 + r, false), w, h, r, true);
+  const out = [];
+  for (const b of blobs(thick, w, h, regionArea * LEFT.area)) {
+    const box = boxAround(b, w, h);
+    if (!box || Math.min(box.u1 - box.u0, box.v1 - box.v0) < long * LEFT.side) continue;
+    const du = 4 + 0.03 * (box.u1 - box.u0), dv = 4 + 0.03 * (box.v1 - box.v0);
+    out.push(turnedRect(box.angle, box.u0 - du, box.v0 - dv, box.u1 + du, box.v1 + dv));
+  }
+  return out;
+}
+var LEFT = { level: 1.8, more: 3, thin: 7e-3, area: 4e-3, side: 0.04 };
 function underShadow(img, a, b, scale, ground, work) {
   const { width: W, height: H, data, channels: ch } = img, L = dist(a, b), ex = (b[0] - a[0]) / L, ey = (b[1] - a[1]) / L, nx = ey, ny = -ex;
   const step = Math.max(0.5, scale / 3), from = 6 * scale, n = Math.round(17 * scale / step), m = 48;
@@ -2177,10 +2303,15 @@ function sharpen(img, q, scale, ground, work, edge) {
   return out && isConvex(out) ? out : q;
 }
 function detect(img, trace) {
+  const { found, missed } = examine(img, trace);
+  return { found, missed };
+}
+function examine(img, trace) {
   const small = shrink(img), work = { w: small.w, h: small.h, scale: small.scale, raw: small.px, soft: soften(small.px, small.w, small.h) };
   const { w, h } = work, whole = wholeRegion(w, h);
   const first = search(work, whole.region, whole.rim, w * h, 4, trace);
   const result = [];
+  const pages = [];
   const openPage = (c) => {
     const size = Math.abs(area(c.quad));
     if (size < w * h * 0.22) return null;
@@ -2192,37 +2323,73 @@ function detect(img, trace) {
       rest++;
       if (again.ground.like[k]) plain++;
     }
-    const covered = kids.reduce((s, k) => s + Math.abs(area(k.quad)), 0) / size, share = rest ? plain / rest : 1;
-    if (!(kids.length >= 2 && share > 0.72 || kids.length === 1 && covered < 0.42 && share > 0.9)) return null;
+    const covered2 = kids.reduce((s, k) => s + Math.abs(area(k.quad)), 0) / size, share = rest ? plain / rest : 1;
+    if (!(kids.length >= 2 && share > 0.72 || kids.length === 1 && covered2 < 0.42 && share > 0.9)) return null;
     for (const k of kids) result.push({ c: k, page: kids.length === 1, ground: again.ground });
+    pages.push({ quad: c.quad, ...r, size, tilt: 9, ground: again.ground });
     return kids;
   };
-  let left = first.found, opened = false;
+  let loose = first.found, opened = false;
   for (const p of first.pages.slice(0, 1)) {
-    const on = left.filter((c) => overlap(c.quad, p.quad) > 0.8 * Math.abs(area(c.quad))), before = result.length, kids = openPage(p);
+    const on = loose.filter((c) => overlap(c.quad, p.quad) > 0.8 * Math.abs(area(c.quad))), before = result.length, kids = openPage(p);
     if (!kids) continue;
     opened = true;
-    if (kids.length >= on.length) left = left.filter((c) => !on.includes(c));
-    else result.length = before;
+    if (kids.length >= on.length) loose = loose.filter((c) => !on.includes(c));
+    else {
+      result.length = before;
+      pages.pop();
+    }
   }
-  for (const c of left) if (openPage(c)) opened = true;
+  for (const c of loose) if (openPage(c)) opened = true;
   else result.push({ c, page: false, ground: first.ground });
+  const places = first.ground ? [{ quad: null, region: withoutLid(work, first.ground, whole.region), rim: whole.rim, size: w * h, tilt: 4, ground: first.ground }, ...pages] : [];
+  const takenIn = (p, list) => [...list.map((r) => r.c.quad), ...pages.filter((o) => o !== p && p.quad === null).map((o) => o.quad)];
+  const more = [];
+  const unclear = (c) => {
+    const a = dist(c.quad[0], c.quad[1]) + dist(c.quad[2], c.quad[3]), b = dist(c.quad[1], c.quad[2]) + dist(c.quad[3], c.quad[0]);
+    return Math.min(...c.sides.map((s) => s.seen)) < 0.6 || Math.max(a, b) / Math.min(a, b) > 1.95;
+  };
+  for (const p of places) for (const r of result.filter((x) => x.ground === p.ground && unclear(x.c))) {
+    const taken = takenIn(p, result.filter((x) => x !== r)), cover = covered(w, h, taken, 6), here = joinedTo(work, p.ground, p.region, cover, covered(w, h, [r.c.quad], 6)), size = Math.abs(area(r.c.quad));
+    const two2 = search(work, p.region, p.rim, p.size, p.tilt, trace && ((stage, quads, note) => trace(`inside ${stage}`, quads, note)), { ground: p.ground, area: here.map((v, k) => v && p.region[k] && !cover[k] ? 1 : 0), taken, not: r.c.quad }).found;
+    const better = two2.length === 1 && two2[0].score > r.c.score + 0.1 && overlap(two2[0].quad, r.c.quad) > 0.93 * size;
+    if (!better && (two2.length < 2 || two2.some((c) => c.score < Math.min(0.8, r.c.score + 0.2) || c.score < r.c.score - 0.05 || unclear(c) && c.score < r.c.score + 0.2))) continue;
+    if (!leftOver(work, p.ground, here, covered(w, h, two2.map((c) => c.quad), 6), p.size).length && two2.reduce((s, c) => s + Math.abs(area(c.quad)), 0) > 0.6 * size) result.splice(result.indexOf(r), 1, ...two2.map((c) => ({ ...r, c })));
+  }
+  for (const p of places) {
+    const taken = takenIn(p, [...result, ...more]), cover = covered(w, h, taken, 6);
+    if (!leftOver(work, p.ground, p.region, cover, p.size).length) continue;
+    const second = search(work, p.region, p.rim, p.size, p.tilt, trace && ((stage, quads, note) => trace(`second ${stage}`, quads, note)), { ground: p.ground, area: p.region.map((v, k) => cover[k] ? 0 : v), taken });
+    for (const c of second.found) more.push({ c, page: false, ground: p.ground });
+  }
   const finder = first.ground ? new Finder(work, first.ground, whole.region) : null;
   if (first.ground && !opened && result.length < 4) {
-    let rest = 0, plain = 0, rim = 0, calm = 0;
-    for (let k = 0; k < w * h; k += 7) {
-      const like = first.ground.like[k];
-      if (whole.rim[k]) {
-        rim++;
-        if (like) calm++;
-      }
-      if (result.some((q) => inside(q.c.quad, k % w, Math.floor(k / w)))) continue;
-      rest++;
-      if (like) plain++;
+    const like = first.ground.like;
+    let rim = 0, calm = 0;
+    for (let k = 0; k < w * h; k += 7) if (whole.rim[k]) {
+      rim++;
+      if (like[k]) calm++;
     }
-    const share = plain / Math.max(1, rest), weak = (c) => c.score < 0.9 || share < 0.7 || c.quad.filter((p, i) => finder.onEdge(p, c.quad[(i + 1) % 4])).length >= 3;
-    if (Math.min(w, h) > 60 && (share < 0.955 || calm < 0.55 * rim) && result.every((r) => weak(r.c))) return [{ quad: [[0, 0], [img.width, 0], [img.width, img.height], [0, img.height]], score: 0.5, doubts: ["whole"] }];
+    const plain = (list) => {
+      let rest = 0, n = 0;
+      for (let k = 0; k < w * h; k += 7) if (!list.some((q) => inside(q.c.quad, k % w, Math.floor(k / w)))) {
+        rest++;
+        if (like[k]) n++;
+      }
+      return n / Math.max(1, rest);
+    };
+    const share = plain(result), weak = (c) => c.score < 0.9 || share < 0.7 || c.quad.filter((p, i) => finder.onEdge(p, c.quad[(i + 1) % 4])).length >= 3;
+    if (Math.min(w, h) > 60 && (share < 0.955 || calm < 0.55 * rim) && result.every((r) => weak(r.c))) {
+      const all = [...result, ...more], clear = more.length > 0 && calm >= 0.55 * rim && more.every((r) => r.c.score > (all.length > 1 ? 0.7 : 0.85)) && plain(all) >= (all.length > 1 ? 0.97 : 0.955);
+      if (!clear) return { found: [{ quad: [[0, 0], [img.width, 0], [img.width, img.height], [0, img.height]], score: 0.5, doubts: ["whole"] }], missed: [], left: () => [] };
+    }
   }
+  result.push(...more);
+  const toScan = (q) => q.map(([x, y]) => [Math.min(img.width, Math.max(0, x * img.width / w)), Math.min(img.height, Math.max(0, y * img.height / h))]);
+  const left = (cut) => {
+    const small2 = cut.map((q) => q.map(([x, y]) => [x * w / img.width, y * h / img.height]));
+    return places.flatMap((p) => leftOver(work, p.ground, p.region, covered(w, h, [...small2, ...p.quad ? [] : pages.map((o) => o.quad)], 6), p.size)).map((q) => upright(toScan(q)));
+  };
   const found = result.map(({ c, page, ground }) => {
     const full = c.quad.map(([x, y]) => [x * img.width / w, y * img.height / h]);
     const quad = upright(sharpen(img, full, small.scale, ground, work, (a2, b2) => {
@@ -2248,7 +2415,7 @@ function detect(img, trace) {
     if (r && mid(f)[1] - mid(r[0])[1] < high * 0.5) r.push(f);
     else rows.push([f]);
   }
-  return rows.flatMap((r) => r.sort((a, b) => mid(a)[0] - mid(b)[0]));
+  return { found: rows.flatMap((r) => r.sort((a, b) => mid(a)[0] - mid(b)[0])), missed: left(found.map((f) => f.quad)), left };
 }
 
 // src/core/meta.ts
@@ -3145,7 +3312,8 @@ var HELP = `unalbum - cuts a scan of several prints into separate, straight phot
   --help, --version
 
 Reads JPEG, PNG and TIFF. Existing files are never replaced.
-Photos it is not sure about are marked "please check": correct those in the web page.`;
+Photos it is not sure about are marked "please check": correct those in the web page.
+When a larger area was neither background nor cut out, it says so.`;
 var WHY = { "faint-side": "one side was hard to see", "maybe-two": "may be two photos in one", "odd-shape": "unusual shape", "page-or-print": "may be a part of the page", whole: "no background found, kept whole" };
 var fail = (text2) => {
   console.error(text2);
@@ -3198,6 +3366,11 @@ async function read(path) {
   }
   return { image: orient(image, orientation), info: { dpi, icc, srgb: false, scanned }, notes };
 }
+function where(img, q) {
+  const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]), third = (v, all, names) => names[Math.min(2, Math.floor(3 * v / all))];
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)], row = third((y0 + y1) / 2, img.height, ["top", "middle", "bottom"]), col = third((x0 + x1) / 2, img.width, ["left", "centre", "right"]);
+  return `${row === "middle" && col === "centre" ? "middle" : `${row} ${col}`}, about ${Math.round(x1 - x0)} x ${Math.round(y1 - y0)} pixels`;
+}
 async function run() {
   const date = opt.year ? parseDate(opt.year) : null, album = safe(opt.album), strength = opt.refresh === void 0 ? 0 : Math.min(100, Number(opt.refresh)) / 100;
   if (opt.year && !date) fail(`"${opt.year}" is not a date I understand. Use 1974, 1974-08 or 1974-08-15.`);
@@ -3208,7 +3381,7 @@ async function run() {
   });
   if (!files.length) fail("No JPEG, PNG or TIFF pictures there.");
   const ext = opt.png ? "png" : "jpg", given = Boolean(date || album), out = resolve(opt.out);
-  let total = 0, unsure = 0, bad = 0;
+  let total = 0, unsure = 0, bad = 0, lost = 0;
   for (const file of files) {
     let scan;
     try {
@@ -3218,7 +3391,7 @@ async function run() {
       console.log(`${basename(file)}: not read. ${e.message}`);
       continue;
     }
-    const found = detect(scan.image);
+    const { found, missed } = detect(scan.image);
     console.log(`${basename(file)}: ${found.length} photo${found.length === 1 ? "" : "s"}${scan.info.dpi ? `, ${Math.round(scan.info.dpi)} dpi` : ""}${scan.notes.length ? ` (${scan.notes.join("; ")})` : ""}`);
     for (const [i, { quad, doubts }] of found.entries()) {
       total++;
@@ -3237,8 +3410,13 @@ async function run() {
       writeFileSync(join2(out, name), bytes, { flag: "wx" });
       console.log(`  ${name}  ${photo.width} x ${photo.height}${check}`);
     }
+    if (missed.length) {
+      lost++;
+      console.log(`  Something on this scan was not cut out. Please check: ${missed.map((q) => where(scan.image, q)).join("; ")}`);
+    }
   }
   console.log(`
 ${total} photo${total === 1 ? "" : "s"} from ${files.length - bad} scan${files.length - bad === 1 ? "" : "s"}${opt.list ? "" : ` in ${out}`}${unsure ? `. Please check ${unsure}.` : "."}`);
+  if (lost) console.log(`On ${lost} scan${lost === 1 ? "" : "s"} something was not cut out. Open ${lost === 1 ? "it" : "them"} in the web page and add the missing photo there: unalbum`);
   process.exitCode = bad ? 1 : 0;
 }
