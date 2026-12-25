@@ -1,0 +1,37 @@
+{
+  "name": "unalbum",
+  "version": "0.1.0",
+  "description": "Cuts a scan of several old prints into separate, straight photos. Works offline in the browser.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Haji Gadirov",
+  "bin": {
+    "unalbum": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "index.html",
+    "LICENSE",
+    "THIRD_PARTY.md",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\"",
+    "test:page": "node --test --test-concurrency=1 \"test/page/*.test.ts\"",
+    "bench": "node bench/bench.ts"
+  },
+  "devDependencies": {
+    "@fontsource/atkinson-hyperlegible": "^6.0.0",
+    "@fontsource/caprasimo": "^6.0.0",
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "jpeg-js": "^0.4.4",
+    "puppeteer-core": "^26.3.0",
+    "typescript": "^7.1.2"
+  }
+}
