@@ -41,7 +41,7 @@ It uses the same code to find and cut the prints. It reads JPEG, PNG and TIFF, a
 
 ## What is kept and what is lost
 
-- **Size**: one pixel of the scan stays one pixel of the photo. A thin edge of 0.2% is trimmed from each side so that no line of background stays. Corners you place yourself are not trimmed.
+- **Size**: one pixel of the scan stays one pixel of the photo. A thin edge of 0.2% is trimmed from each side to take away the last line of background. Where a shadow hides the side of a print, a line of 1 or 2 pixels can still stay. You can see one on the right side of photo 3 of the sample. Corners you place yourself are not trimmed.
 - **Resolution (dpi)** is kept. A file that says 72 dpi is treated as "unknown", because that is what EXIF uses for unknown.
 - **Colour profile**: an RGB profile is copied into every photo and the colours are not converted. In the page, grey and CMYK scans become sRGB, and the page says so.
 - **Date**: if you give only a year, EXIF cannot store that, so it holds 1 January of that year. The XMP part holds the year alone. The date of the scan stays as the "digitized" date.
