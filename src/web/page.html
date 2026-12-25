@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="%CSP%">
+<title>unalbum: separate photos from one scan</title>
+<meta name="description" content="Cuts a scan of several old prints into separate, straight photos. Works offline. Nothing is uploaded.">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#e2e8d5">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23123a2e'/%3E%3Cpath d='M0 13h32v3H0z' fill='%23e0532a'/%3E%3Cpath d='M0 16h32v3H0z' fill='%23f0ab22'/%3E%3Cpath d='M0 19h32v3H0z' fill='%236f8f3c'/%3E%3Crect x='8' y='8' width='16' height='16' fill='%23fff' transform='rotate(-9 16 16)'/%3E%3Crect x='10' y='10' width='12' height='10' fill='%237fb0c8' transform='rotate(-9 16 16)'/%3E%3C/svg%3E">
+<style>%CSS%</style>
+</head>
+<body>
+<header class="top">
+  <p class="brand">unalbum</p>
+  <button type="button" class="plain" id="more" hidden>Add more scans</button>
+</header>
+
+<main>
+  <section class="start" id="start">
+    <div class="sweep" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="say">
+      <h1>One scan in. Straight photos out.</h1>
+      <p class="lead">Lay your old prints on the scanner side by side, scan them together, and bring the picture here. Each print is found, cut out and set straight.</p>
+      <button type="button" class="go" id="choose">Choose your scans</button>
+      <p class="hint">or drop them anywhere on this page</p>
+      <p class="promise">Your pictures stay with you. Nothing is sent anywhere, and it works without internet.</p>
+    </div>
+    <figure class="try">
+      <img id="sample-picture" alt="A scan with six old prints lying crooked on it" width="1654" height="2126">
+      <button type="button" id="sample">No scan at hand? Try this one</button>
+    </figure>
+  </section>
+  <div id="scans"></div>
+</main>
+
+<form class="bar" id="bar" hidden autocomplete="off">
+  <div class="options" id="options">
+    <label class="field album"><span>Album name</span><input id="album" type="text" maxlength="80" placeholder="Summer at the lake"></label>
+    <label class="field year"><span>Year</span><input id="year" type="text" inputmode="numeric" maxlength="10" placeholder="1974" aria-describedby="name"></label>
+    <label class="tick"><input id="refresh" type="checkbox"><span>Refresh faded colours</span></label>
+    <label class="field kind"><span>File type</span><select id="kind"><option value="jpg">JPEG, opens everywhere</option><option value="png">PNG, larger, no loss</option></select></label>
+  </div>
+  <div class="act">
+    <button type="button" class="plain fold" id="fold" aria-expanded="false" aria-controls="options">Names and options</button>
+    <button type="submit" class="go" id="save">Save all photos</button>
+    <p class="name" id="name"></p>
+  </div>
+</form>
+
+<dialog class="fix" id="fix" aria-labelledby="fix-title">
+  <header><h2 id="fix-title">Fix the edges</h2><button type="button" class="go small" id="fix-done">Done</button></header>
+  <div class="work">
+    <div class="stage" id="stage"></div>
+    <aside>
+      <div class="note" id="fix-note" role="status"></div>
+      <div class="picks" id="picks" role="group" aria-label="Photos on this scan"></div>
+      <div class="tools">
+        <button type="button" id="fix-add" aria-pressed="false">Add a missed photo</button>
+        <button type="button" id="fix-turn">Turn</button>
+        <button type="button" id="fix-split">Cut in two</button>
+        <button type="button" id="fix-remove">Remove</button>
+        <button type="button" id="fix-undo">Undo</button>
+      </div>
+      <figure class="result"><canvas id="result"></canvas><figcaption>This is how it will look</figcaption></figure>
+    </aside>
+  </div>
+</dialog>
+
+<dialog class="look" id="look" aria-labelledby="look-title">
+  <header><h2 id="look-title">Photo</h2><button type="button" class="go small" id="look-done">Done</button></header>
+  <div class="frame"><div class="wipe" id="wipe"><canvas id="was"></canvas><canvas id="now"></canvas><i id="edge" aria-hidden="true"></i><span class="tag left" aria-hidden="true">Refreshed</span><span class="tag right" aria-hidden="true">As scanned</span><input type="range" id="slide" min="0" max="100" value="50" step="1" aria-label="Slide to compare the refreshed photo with the scan"></div></div>
+  <div class="colour"><label for="strength">Refresh faded colours</label><input type="range" id="strength" min="0" max="100" step="5"><output id="strength-text" for="strength"></output></div>
+  <div class="tools">
+    <button type="button" id="look-back">Previous</button>
+    <button type="button" id="look-next">Next</button>
+    <button type="button" id="look-turn">Turn</button>
+    <button type="button" id="look-fix">Fix the edges</button>
+    <button type="button" id="look-save">Save this photo</button>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" hidden><span id="toast-text"></span><button type="button" id="toast-undo">Undo</button></div>
+<p class="sr" id="live" aria-live="polite"></p>
+<div class="drop" id="drop" hidden><p>Let go to open</p></div>
+<input type="file" id="file" multiple accept="image/jpeg,image/png,image/webp,image/tiff,.tif,.tiff" hidden>
+<noscript><p class="lead">This page needs JavaScript to find and cut the photos. It runs only on your computer.</p></noscript>
+<script>%JS%</script>
+</body>
+</html>
