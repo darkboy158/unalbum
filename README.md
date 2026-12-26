@@ -134,4 +134,4 @@ The source is in `src/`. `npm run bundle` makes `index.html` and `dist/cli.js`, 
 
 MIT, see [LICENSE](LICENSE). The typefaces and the JPEG decoder of the command have their own licences, see [THIRD_PARTY.md](THIRD_PARTY.md).
 
-Designed by Haji Gadirov, built with Claude Code.
+Made by Haji Gadirov with Claude Code.
